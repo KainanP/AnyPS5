@@ -41,6 +41,12 @@ alignas(256) constexpr std::array<std::uint32_t, 48> Code{
     0x80001401, 0xe0701044, 0x80001501, 0xe0701048, 0x80001601, 0xe070104c, 0x80001701, 0xbf810000,
 };
 
+alignas(256) constexpr std::array<std::uint32_t, 48> CodeWithoutOffsets = [] {
+    auto code = Code;
+    for (std::size_t word = 16; word < 20; ++word) code[word] = 0xbf800000u;
+    return code;
+}();
+
 constexpr std::array<float, 8> PlaneV{0.0f, 0.5f, 1.0f, 3.0f, -0.25f, 7.0f, 0.75f, 0.25f};
 
 std::int32_t OffsetX(std::uint32_t tid) {
@@ -125,7 +131,7 @@ std::array<std::uint32_t, 4> SamplerDescriptor() {
     return {ClampEdge | (ClampEdge << 3u) | (ClampEdge << 6u), 0xfffu << 12u, 1u << 26u, 0u};
 }
 
-void Run(AgcDriver::VulkanDevice& device) {
+void Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, bool offsets) {
     std::vector<std::uint32_t> userData(16, 0u);
     const auto buffer = BufferDescriptor(Buffer.data(), static_cast<std::uint32_t>(Buffer.size() * 4u));
     const auto texture = LineDescriptor();
@@ -133,7 +139,6 @@ void Run(AgcDriver::VulkanDevice& device) {
     std::copy(buffer.begin(), buffer.end(), userData.begin());
     std::copy(texture.begin(), texture.end(), userData.begin() + 4);
     std::copy(sampler.begin(), sampler.end(), userData.begin() + 12);
-    const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0u, {false, false, false}, false, 1};
     ShaderRecompiler::RecompileRequest request{
@@ -143,6 +148,7 @@ void Run(AgcDriver::VulkanDevice& device) {
         {0, 0, 0, 128}
     };
     request.useCache = false;
+    request.target.nonConstantImageOffsets = offsets;
     const auto result = ShaderRecompiler::Recompile(request);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
@@ -177,7 +183,15 @@ int main() {
         if (!device) return VulkanTestSkipped;
         FillTexels();
         FillInput();
-        Run(*device);
+        Run(*device, CodeWithoutOffsets, false);
+        for (std::uint32_t tid = 0; tid < Threads; ++tid) ExpectMipLoad(tid);
+        if (!device->Target().nonConstantImageOffsets) {
+            std::puts("image sample offsets on a line not tested: a normalized sampler takes a texel offset that is not a constant only with VK_KHR_maintenance8 and shaderImageGatherExtended");
+            std::puts("image plane offset on line tests passed");
+            return 0;
+        }
+        FillInput();
+        Run(*device, Code, true);
         for (std::uint32_t tid = 0; tid < Threads; ++tid) {
             Expect(tid, LevelZeroResult, 0u, "image_sample_lz_o 2d on a 1D texture");
             Expect(tid, ExplicitLodResult, Level(tid), "image_sample_l_o 2d on a 1D texture at LOD " + std::to_string(Level(tid)));
