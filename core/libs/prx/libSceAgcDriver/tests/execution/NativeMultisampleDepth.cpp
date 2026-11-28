@@ -4145,6 +4145,10 @@ void CheckBarePlanePublication(Context context, std::uint32_t samples, BarePubli
     std::printf("Native D32 without stencil or HTILE publication samples=%u mode=%u checked\n", samples, static_cast<std::uint32_t>(mode));
 }
 
+bool SettlesImports(const Context& context) {
+    return context.settleQueue != VK_NULL_HANDLE && context.settleQueueMutex != nullptr;
+}
+
 bool CheckFillOverPendingImport(Context context, Recorder& recorder, std::uint32_t fragments) {
     const VkExtent2D extent{5u, 3u};
     const auto bytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 4u, fragments));
@@ -4178,7 +4182,7 @@ bool CheckFillOverPendingImport(Context context, Recorder& recorder, std::uint32
     SetImportWatch(context, ImportWatch::Unwatch);
     const auto* import = HostImportFor(context, metadata.Address(), 65536u);
     SetImportWatch(context, cleanup.decided);
-    if (import == nullptr || !import->unwatched || AgcDriver::GuestMemory::Watched(metadata.Address(), metadataBytes)) return false;
+    if (import == nullptr || !import->unwatched || !SettlesImports(context) || AgcDriver::GuestMemory::Watched(metadata.Address(), metadataBytes)) return false;
     NoteDepthMetadataFill(target.htileAddress, metadataBytes, 0u);
     AgcDriver::GuestMemory::StoreOwnBytes(target.htileAddress, metadataBytes, [&] { std::memset(metadata.Data(), 0, metadataBytes); });
     std::string error;
@@ -4215,7 +4219,7 @@ bool CheckSettleKeepsImportOwner(Context owner, Context other) {
     SetImportWatch(owner, ImportWatch::Unwatch);
     const auto* import = HostImportFor(owner, metadata.Address(), 65536u);
     SetImportWatch(owner, cleanup.decided);
-    if (import == nullptr || !import->unwatched || AgcDriver::GuestMemory::Watched(metadata.Address(), 65536u)) return false;
+    if (import == nullptr || !import->unwatched || !SettlesImports(owner) || AgcDriver::GuestMemory::Watched(metadata.Address(), 65536u)) return false;
     {
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         SettleOwnImports(other, metadata.Address(), 65536u);
